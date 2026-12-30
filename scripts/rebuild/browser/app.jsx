@@ -12,7 +12,7 @@ const selectedBook = () => $('.lg-spine.is-focused')?.dataset.documentId
 const toPage = n => until('App reading page ' + n, () => currentPage() === n && visibleCanvases(n).length)
 const globals = () => $('.lg-overlay input')
 const globalResult = () => $('.lg-search-results li button')
-const historyBook = () => $('#reading-history li button')
+const historyBook = () => $('.lg-history-panel li button')
 const folderNamed = name => all('[data-folder-row]').find(row => row.title === name)
 const activeFolder = () => $('.lg-tree-row.is-active')
 const firstBook = () => $('.lg-doc-list button')?.dataset.documentId
@@ -344,6 +344,102 @@ export async function appCases(test) {
     expect($('.lg-shelf-title').dataset.documentId === '2', 'Keyboard focus belongs to a different book')
     expect(db.settings['reader.lastDocumentId'] === '', 'Exit from search did not clear active book')
     return { homeId: Number(selectedBook()), openedId: 1, savedPage: db.saved.get(1).pageNo }
+  })
+
+  await test('reader-catalog-and-comparison', async d => {
+    launch(d)
+    const left = () => $('.lg-reader-pane[aria-label="左侧文档"]')
+    const right = () => $('.lg-reader-pane[aria-label="右侧文档"]')
+    const page = pane => pane?.querySelector('.lg-page-capsule b')?.textContent
+    const dockMenu = async (pane, label) => {
+      click(pane.querySelector('.lg-reader-menu-btn'))
+      click(await until(label, () => [...pane.querySelectorAll('.lg-reader-menu button')]
+        .find(button => button.textContent === label)))
+    }
+    await until('Home book', () => $('.lg-shelf-title'))
+    click('.lg-shelf-title')
+    await until('Left reader opens', () => page(left()) === '3')
+    const leftReader = left().querySelector('.lg-reader')
+    leftReader.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 200, clientY: 180 }))
+    const catalog = await until('Reader context menu', () => [...left().querySelectorAll('.lg-reader-menu button')]
+      .find(button => button.textContent === '文献库目录'))
+    click(catalog)
+    await until('Catalog reuses the folder tree', () => $('[role="dialog"] .lg-tree [data-folder-row]'))
+    key('Escape', {}, document.activeElement)
+    await until('Cancel leaves the left document open', () => !$('[role="dialog"]') && left().querySelector('.lg-reader') === leftReader)
+    await dockMenu(left(), '左右并排阅读')
+    const rightBook = await until('Right-side document picker', () => $('[role="dialog"] [data-document-id="2"]'))
+    expect($('[role="dialog"] [data-document-id="1"]').disabled, 'Left document could be opened twice')
+    click(rightBook)
+    await until('Right reader opens at saved page', () => page(right()) === '4')
+    expect(page(left()) === '3' && left().querySelector('.lg-reader') === leftReader, 'Split reloaded the left reader')
+    expect(left().getBoundingClientRect().right <= right().getBoundingClientRect().left, 'Readers overlap')
+    right().querySelector('.lg-reader').focus()
+    await until('Right pane active', () => right().dataset.active === 'true')
+    key('ArrowRight', {}, document.activeElement)
+    await until('Only right reader turns', () => page(right()) === '5')
+    expect(page(left()) === '3', 'Right-pane shortcut turned the left document')
+    key('f', { ctrlKey: true }, document.activeElement)
+    const search = await until('Right search', () => right().querySelector('.lg-docsearch'))
+    expect(!left().querySelector('.lg-docsearch') &&
+      search.getBoundingClientRect().left >= right().getBoundingClientRect().left, 'Search escaped its pane')
+    key('Escape', {}, document.activeElement)
+    await until('Search closes', () => !right().querySelector('.lg-docsearch'))
+    await dockMenu(right(), '文献库目录')
+    click(await until('Replace current pane from catalog', () => $('[role="dialog"] [data-document-id="3"]')))
+    await until('Right document replaced', () => page(right()) === '1')
+    expect(page(left()) === '3', 'Replacing the right document affected the left')
+    click(right().querySelector('.lg-reader-back'))
+    await until('Return to one document', () => !right() && left().querySelector('.lg-reader') === leftReader)
+  })
+
+  await test('reader-comparison-with-text-formats', async d => {
+    const db = launch(d, 1)
+    for (const [id, name] of [[2, 'notes.MD'], [3, 'notes.txt']]) {
+      const doc = db.docs[id - 1]
+      doc.fileName = name
+      doc.relPath = 'shelf-01/' + name
+      db.saved.delete(id)
+    }
+    db.replies.document_text = ({ id }) => id === 2
+      ? ['# Markdown 左右对照\n\n公式 $x^2$', 'Markdown 第二页']
+      : ['TXT 左右对照', 'TXT 第二页']
+    await toPage(3)
+    const left = $('[aria-label="左侧文档"] .lg-reader')
+    const right = () => $('[aria-label="右侧文档"]')
+    const menu = async (pane, label) => {
+      click(pane.querySelector('.lg-reader-menu-btn'))
+      click(await until(label, () => [...pane.querySelectorAll('.lg-reader-menu button')]
+        .find(button => button.textContent === label)))
+    }
+    const chooseType = async (type, id) => {
+      const picker = await until('Document picker', () => $('[role="dialog"] .lg-file-type-filter'))
+      picker.value = type
+      picker.dispatchEvent(new Event('change', { bubbles: true }))
+      const item = await until('Only requested file type', () => {
+        const items = all('[role="dialog"] .lg-doc-list button')
+        return items.length === 1 && items[0].dataset.documentId === String(id) && items[0]
+      })
+      click(item)
+    }
+    await menu(left, '左右并排阅读')
+    await chooseType('markdown', 2)
+    await until('Markdown preview is in the right pane', () => right()?.querySelector('.lg-md-preview .katex'))
+    right().querySelector('.lg-reader').focus()
+    await until('Text pane is active', () => right().dataset.active === 'true')
+    key('f', { ctrlKey: true }, document.activeElement)
+    const input = await until('Search belongs to Markdown', () => right().querySelector('.lg-docsearch input'))
+    expect(!left.querySelector('.lg-docsearch'), 'Text shortcut went to the PDF')
+    enter(input, '对照')
+    await until('Markdown search highlights source', () => right().querySelector('[data-text-current]'))
+    key('Escape', {}, input)
+    await until('Markdown preview is restored', () => right().querySelector('.lg-md-preview .katex'))
+    await menu(right(), '文献库目录')
+    await chooseType('txt', 3)
+    await until('TXT replaces the right document', () => right().querySelector('.lg-plain-body')?.textContent === 'TXT 左右对照')
+    expect(left.isConnected && left.querySelector('.lg-page-capsule b')?.textContent === '3', 'Text replacements changed the PDF')
+    click(right().querySelector('.lg-reader-back'))
+    await until('Close only the text document', () => !right() && left.isConnected)
   })
 
   await test('catalog-paging', async d => {

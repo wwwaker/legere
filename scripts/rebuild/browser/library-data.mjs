@@ -77,10 +77,12 @@ export function library(activeDocumentId, shelfSize = 100) {
       case 'document_recent':
         return [...recent.map(find), ...docs.filter(row => !recent.includes(row.id))].slice(0, args.limit)
       case 'document_list': {
-        const { rootIds, folder, text, offset, limit } = args.query
+        const { rootIds, folder, text, fileType, offset, limit } = args.query
+        const suffix = fileType === 'markdown' ? '.md' : '.' + fileType
         const rows = docs.filter(row => (!rootIds?.length || rootIds.includes(row.libraryRootId))
           && (!folder || row.relPath.startsWith(folder + '/'))
-          && (!text || row.fileName.includes(text) || row.pdfTitle.includes(text)))
+          && (!text || row.fileName.includes(text) || row.pdfTitle.includes(text))
+          && (!fileType || row.fileName.toLowerCase().endsWith(suffix)))
         rows.sort((a, b) => a.fileName.localeCompare(b.fileName) || a.id - b.id)
         return page(rows, offset, limit)
       }
@@ -125,5 +127,5 @@ export function library(activeDocumentId, shelfSize = 100) {
       }
     }
   }, { shouldMockEvents: true })
-  return { settings, saved, pauses, bookmarks, commands, state, stale, index, roots, replies }
+  return { settings, saved, pauses, bookmarks, commands, state, stale, index, roots, replies, docs }
 }

@@ -9,7 +9,7 @@ interface Props {
   children: ReactNode;
 }
 
-const controls = "input:enabled,button:enabled";
+const controls = "input:enabled,button:enabled,select:enabled";
 
 // The browser may send keys to the document while a focused button is
 // disabled, removed or blurred. React bubbling inside the dialog alone

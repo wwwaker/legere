@@ -1,10 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 
 const NOTICE_MS = 900;
 
-export function useReaderFeedback() {
+export type WindowFullscreen = { active: boolean; set: (active: boolean) => void };
+
+export function useReaderFeedback(host: RefObject<HTMLElement | null>, windowFullscreen?: WindowFullscreen) {
   const [notice, setNotice] = useState<string | null>(null);
-  const [fullscreen, setFullscreen] = useState(false);
+  const [localFullscreen, setLocalFullscreen] = useState(false);
+  const fullscreen = windowFullscreen?.active ?? localFullscreen;
+  const setFullscreen = windowFullscreen?.set ?? setLocalFullscreen;
+  const managesFullscreen = windowFullscreen === undefined;
   const noticeTimer = useRef<number | null>(null);
   useEffect(
     () => () => {
@@ -32,26 +37,29 @@ export function useReaderFeedback() {
       console.warn("切换全屏失败", err);
       showNotice("当前环境不支持全屏");
     }
-  }, [fullscreen, showNotice]);
+  }, [fullscreen, setFullscreen, showNotice]);
 
   // 离开阅读器时一定退出全屏，别把用户锁在全屏窗口里。
   useEffect(
     () => () => {
+      if (!managesFullscreen) return;
       void import("@tauri-apps/api/window")
         .then(({ getCurrentWindow }) => getCurrentWindow().setFullscreen(false))
         .catch(() => undefined);
     },
-    [],
+    [managesFullscreen],
   );
 
   // 复制选中文字后给一句「已复制」（docs/16 §6 的第 3 条文案，之前没接）。
   useEffect(() => {
     const onCopy = (): void => {
-      if ((window.getSelection()?.toString() ?? "").length > 0) showNotice("已复制");
+      const selection = window.getSelection();
+      if (selection?.anchorNode && host.current?.contains(selection.anchorNode) &&
+          selection.toString().length > 0) showNotice("已复制");
     };
     document.addEventListener("copy", onCopy);
     return () => document.removeEventListener("copy", onCopy);
-  }, [showNotice]);
+  }, [host, showNotice]);
 
   return { notice, showNotice, fullscreen, toggleFullscreen };
 }

@@ -1,15 +1,16 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type RefObject, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type MouseEvent, type RefObject, type ReactNode } from "react";
 import { formatScale } from "./zoom";
 
-export function ReaderBack({ onExit }: { onExit: () => void }) {
-  return <button type="button" className="lg-reader-back lg-reader-corner" title="返回主页" onClick={onExit}>
-    <span className="lg-arrow lg-arrow-back" aria-hidden="true" />主页
+export function ReaderBack({ onExit, exitLabel }: { onExit: () => void; exitLabel?: string }) {
+  return <button type="button" className="lg-reader-back lg-reader-corner" title={exitLabel ?? "返回主页"} onClick={onExit}>
+    <span className="lg-arrow lg-arrow-back" aria-hidden="true" />{exitLabel ?? "主页"}
   </button>;
 }
 
-export function ReaderDock({ page, pageCount, menuOpen, onPage, onOpenJump, onToggleMenu }: {
+export function ReaderDock({ page, pageCount, menuId, menuOpen, onPage, onOpenJump, onToggleMenu }: {
   page: number;
   pageCount: number;
+  menuId: string;
   menuOpen: boolean;
   onPage: (page: number) => void;
   onOpenJump: (event: MouseEvent<HTMLButtonElement>) => void;
@@ -29,7 +30,7 @@ export function ReaderDock({ page, pageCount, menuOpen, onPage, onOpenJump, onTo
       <span className="lg-arrow lg-arrow-next" aria-hidden="true" />
     </button>
     <button type="button" className="lg-reader-menu-btn" title="阅读选项" aria-label="阅读选项"
-      aria-haspopup="menu" aria-expanded={menuOpen} aria-controls="lg-reader-menu" onClick={onToggleMenu}>
+      aria-haspopup="menu" aria-expanded={menuOpen} aria-controls={menuId} onClick={onToggleMenu}>
       <span className="lg-more-dots" aria-hidden="true" />
     </button>
   </div>;
@@ -42,13 +43,31 @@ export function ReaderProgress({ page, pageCount }: { page: number; pageCount: n
   </div>;
 }
 
-export function ReaderMenu({ panelRef, atPointer, children }: {
+export function ReaderMenu({ menuId, panelRef, atPointer, children }: {
+  menuId: string;
   panelRef: RefObject<HTMLDivElement | null>;
   atPointer: boolean;
   children: ReactNode;
 }) {
-  return <div className={"lg-reader-menu" + (atPointer ? " at-pointer" : "")} id="lg-reader-menu"
+  return <div className={"lg-reader-menu" + (atPointer ? " at-pointer" : "")} id={menuId}
     role="menu" aria-label="阅读选项" ref={panelRef}>{children}</div>;
+}
+
+export interface ReaderLibraryOptions {
+  onOpenLibrary?: () => void;
+  onPickComparison?: () => void;
+  hasComparison?: boolean;
+}
+
+export function ReaderLibraryActions({ onOpenLibrary, onPickComparison, hasComparison, onClose }: ReaderLibraryOptions & {
+  onClose: () => void;
+}) {
+  return <>
+    {onOpenLibrary && <button type="button" role="menuitem" className="lg-reader-menu-item"
+      onClick={() => { onClose(); onOpenLibrary(); }}>文献库目录</button>}
+    {onPickComparison && <button type="button" role="menuitem" className="lg-reader-menu-item"
+      onClick={() => { onClose(); onPickComparison(); }}>{hasComparison ? "更换右侧文档" : "左右并排阅读"}</button>}
+  </>;
 }
 
 export function ReaderZoom({ scale, onStep, onReset }: {
@@ -98,6 +117,7 @@ export function ReaderJump({ inputRef, draft, pageCount, onPage, onClose }: {
 }
 
 export function useReaderMenu(hostRef: RefObject<HTMLDivElement | null>) {
+  const menuId = useId();
   const [open, setOpen] = useState(false);
   const [point, setPoint] = useState<{ x: number; y: number } | null>(null);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -110,9 +130,13 @@ export function useReaderMenu(hostRef: RefObject<HTMLDivElement | null>) {
     const host = hostRef.current;
     if (!open || !point || !panel || !host) return;
     const position = () => {
-      const right = host.getBoundingClientRect().right;
-      panel.style.left = Math.max(8, Math.min(point.x, right - panel.offsetWidth - 8)) + "px";
-      panel.style.top = Math.max(8, Math.min(point.y, window.innerHeight - panel.offsetHeight - 8)) + "px";
+      const bounds = panel.closest(".lg-reader-workspace.is-split .lg-reader-pane")?.getBoundingClientRect();
+      const x = bounds?.left ?? 0;
+      const y = bounds?.top ?? 0;
+      const right = host.getBoundingClientRect().right - x;
+      const height = bounds?.height ?? window.innerHeight;
+      panel.style.left = Math.max(8, Math.min(point.x - x, right - panel.offsetWidth - 8)) + "px";
+      panel.style.top = Math.max(8, Math.min(point.y - y, height - panel.offsetHeight - 8)) + "px";
     };
     position();
     const observer = new ResizeObserver(position);
@@ -174,5 +198,5 @@ export function useReaderMenu(hostRef: RefObject<HTMLDivElement | null>) {
     setPoint(null);
     setOpen(value => !value);
   };
-  return { open, atPointer: point !== null, panelRef, inputRef, draft, close, dismiss, openJump, toggle };
+  return { menuId, open, atPointer: point !== null, panelRef, inputRef, draft, close, dismiss, openJump, toggle };
 }

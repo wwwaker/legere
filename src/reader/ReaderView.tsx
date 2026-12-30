@@ -22,8 +22,8 @@ import { useTheme } from "../theme/ThemeProvider";
 import { readerToneClass } from "../theme/theme-prefs";
 import { BookmarkDrawer } from "./BookmarkDrawer";
 import { OutlineDrawer } from "./OutlineDrawer";
-import { useReaderFeedback } from "./reader-feedback";
-import { ReaderBack, ReaderDock, ReaderJump, ReaderMenu, ReaderProgress, ReaderZoom, useReaderMenu } from "./ReaderControls";
+import { useReaderFeedback, type WindowFullscreen } from "./reader-feedback";
+import { ReaderBack, ReaderDock, ReaderJump, ReaderLibraryActions, ReaderMenu, ReaderProgress, ReaderZoom, useReaderMenu, type ReaderLibraryOptions } from "./ReaderControls";
 import { ReadingHistory } from "./ReadingHistory";
 import { createIndexYield } from "./index-yield";
 import { createSearchTextCache, scanFromOrigin, stepOccurrence, type SearchCursor } from "./search/doc-search";
@@ -49,10 +49,14 @@ export interface ReaderApi {
   getSelectionText: () => string;
 }
 
-export interface ReaderViewProps {
+export interface ReaderViewProps extends ReaderLibraryOptions {
   documentId: number;
   initialPage?: number;
   onExit: () => void;
+  exitLabel?: string;
+  shortcutsActive?: boolean;
+  onInteraction?: () => void;
+  windowFullscreen?: WindowFullscreen;
   onOpenBook: (id: number) => void;
   readProgress?: ReadProgress;
   onProgress: SavePosition;
@@ -92,20 +96,20 @@ function ReaderAttempts(props: ReaderViewProps): ReactElement {
     setAttempt(n => n + 1);
   };
   useEffect(() => {
-    if (blocked === undefined) return;
+    if (blocked === undefined || props.shortcutsActive === false) return;
     const escape = (event: KeyboardEvent) => {
       if (event.key === "Escape" && !event.isComposing && !event.defaultPrevented) props.onExit();
     };
     window.addEventListener("keydown", escape);
     return () => window.removeEventListener("keydown", escape);
-  }, [blocked, props.onExit]);
+  }, [blocked, props.onExit, props.shortcutsActive]);
   if (textBook) return <PlainTextReader {...props} initialPage={resume} book={textBook} />;
   if (blocked !== undefined) return (
     <div className="lg-reader">
       <div className="lg-reader-status lg-reader-failed" role="alert">
         <p>PDF 文件已更改或读取失败，请重新打开。</p>
-        <button type="button" className="lg-btn" onClick={retry} autoFocus>重新打开</button>
-        <button type="button" className="lg-btn" onClick={props.onExit}>返回主页</button>
+        <button type="button" className="lg-btn" onClick={retry} autoFocus={props.shortcutsActive !== false}>重新打开</button>
+        <button type="button" className="lg-btn" onClick={props.onExit}>{props.exitLabel ?? "返回主页"}</button>
       </div>
     </div>
   );
@@ -113,12 +117,17 @@ function ReaderAttempts(props: ReaderViewProps): ReactElement {
     onRetry={retry} onInvalidated={setBlocked} onTextBook={setTextBook} />;
 }
 
-function OpenReader({ documentId, initialPage, onExit, onOpenBook, readProgress, onProgress, onApiReady, onRetry, onInvalidated, onTextBook }:
+function OpenReader({ documentId, initialPage, onExit, exitLabel, onOpenBook, onOpenLibrary, onPickComparison, hasComparison,
+  shortcutsActive = true, onInteraction, windowFullscreen, readProgress, onProgress, onApiReady, onRetry, onInvalidated, onTextBook }:
   ReaderViewProps & { onRetry: () => void; onInvalidated: (page: number) => void; onTextBook: (book: TextBook) => void }): ReactElement {
   const trace = useMemo(() => createTrace(++sessionId), []);
   const scheduler = useMemo(() => createRenderScheduler(trace), [trace]);
   /// 连续交互暂缓后台索引，空闲后恢复。
   const indexYield = useRef<ReturnType<typeof createIndexYield> | null>(null);
+  const notifyInteraction = useCallback(() => {
+    if (onInteraction) onInteraction();
+    else indexYield.current?.notifyInteraction();
+  }, [onInteraction]);
   const navigation = useRef(0);
   /// 空闲文本预取的页数（0 = 关闭，默认）。
   const [idleTextPages, setIdleTextPages] = useState(0);
@@ -166,7 +175,7 @@ function OpenReader({ documentId, initialPage, onExit, onOpenBook, readProgress,
   const menu = useReaderMenu(scrollRef);
   const { open: menuOpen, close: closeMenu, dismiss: dismissMenu } = menu;
   const { theme, pageTone } = useTheme();
-  const { notice, showNotice, fullscreen, toggleFullscreen } = useReaderFeedback();
+  const { notice, showNotice, fullscreen, toggleFullscreen } = useReaderFeedback(scrollRef, windowFullscreen);
 
   useEffect(() => {
     const opening = new ReaderSession(documentId, scheduler, trace, readProgress);
@@ -234,13 +243,14 @@ function OpenReader({ documentId, initialPage, onExit, onOpenBook, readProgress,
   // StrictMode exercises setup → cleanup → setup. A disposed controller
   // cannot be reused by the second subscription or after a fast reopen.
   useEffect(() => {
+    if (onInteraction) return;
     const controller = createIndexYield();
     indexYield.current = controller;
     return () => {
       indexYield.current = null;
       controller.dispose();
     };
-  }, []);
+  }, [onInteraction]);
 
   useLayoutEffect(() => {
     const host = scrollRef.current, pages = pagesRef.current;
@@ -253,11 +263,11 @@ function OpenReader({ documentId, initialPage, onExit, onOpenBook, readProgress,
     }, () => {
       navigation.current++;
       pendingReveal.current = null;
-      indexYield.current?.notifyInteraction();
+      notifyInteraction();
     }, trace);
     viewport.current = view;
     return () => { view.dispose(); viewport.current = null; };
-  }, [book, scheduler, trace, allowProgress]);
+  }, [book, scheduler, trace, allowProgress, notifyInteraction]);
 
   useLayoutEffect(() => {
     const signal = book?.doc.invalidated;
@@ -278,12 +288,12 @@ function OpenReader({ documentId, initialPage, onExit, onOpenBook, readProgress,
     if (pageNo < 1 || !Number.isFinite(pageNo)) return;
     // Button, outline and bookmark jumps use programmatic scrolling, which
     // the viewport intentionally excludes from its user scroll listener.
-    indexYield.current?.notifyInteraction();
+    notifyInteraction();
     navigation.current++;
     pendingReveal.current = null;
     if (viewport.current) viewport.current.jump(pageNo);
     else session.current?.jump(pageNo);
-  }, []);
+  }, [notifyInteraction]);
   const retryPage = useCallback((n: number) => viewport.current?.retry(n), []);
 
   // Persist the last positioned frame, including fast switches and Escape.
@@ -314,14 +324,14 @@ function OpenReader({ documentId, initialPage, onExit, onOpenBook, readProgress,
   /// 手势/键盘缩放统一走这里：夹取 + 立刻显示百分比气泡（面板收起时这是唯一的反馈）。
   const applyScale = useCallback(
     (next: number, point?: { x: number; y: number }) => {
-      if (!point) indexYield.current?.notifyInteraction();
+      if (!point) notifyInteraction();
       const clamped = clampScale(next);
       scaleRef.current = clamped;
       viewport.current?.zoom(clamped, point);
       setScale(clamped);
       showNotice(formatScale(clamped));
     },
-    [showNotice],
+    [notifyInteraction, showNotice],
   );
   useEffect(() => {
     if (book && book.target > 1) showNotice("已回到第 " + book.target + " 页");
@@ -475,9 +485,10 @@ function OpenReader({ documentId, initialPage, onExit, onOpenBook, readProgress,
 
   // 键盘：Ctrl+F 文内搜索，Ctrl± 缩放，翻页/模式/退出
   useEffect(() => {
+    if (!shortcutsActive) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.isComposing || e.defaultPrevented) return;
-      indexYield.current?.notifyInteraction();
+      notifyInteraction();
       const target = e.target as HTMLElement | null;
       const typing = target !== null && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName);
       if (e.ctrlKey || e.metaKey) {
@@ -529,7 +540,7 @@ function OpenReader({ documentId, initialPage, onExit, onOpenBook, readProgress,
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [applyScale, bookmarksOpen, closeMenu, closeSearch, currentPage, goToPage, menuOpen, onExit, openSearch,
-    outline.length, outlineOpen, searchOpen, toggleBookmarks, toggleFullscreen]);
+    outline.length, outlineOpen, searchOpen, toggleBookmarks, toggleFullscreen, shortcutsActive, notifyInteraction]);
 
   // Ctrl + 滚轮缩放（鼠标快捷键）。
   //
@@ -541,7 +552,7 @@ function OpenReader({ documentId, initialPage, onExit, onOpenBook, readProgress,
     const host = scrollRef.current;
     if (host === null) return;
     const onWheel = (event: WheelEvent): void => {
-      indexYield.current?.notifyInteraction();
+      notifyInteraction();
       if (!event.ctrlKey && !event.metaKey) return;
       event.preventDefault();
       if (event.target instanceof Element && event.target.closest(".lg-docsearch")) return;
@@ -551,7 +562,7 @@ function OpenReader({ documentId, initialPage, onExit, onOpenBook, readProgress,
     };
     host.addEventListener("wheel", onWheel, { passive: false });
     return () => host.removeEventListener("wheel", onWheel);
-  }, [applyScale]);
+  }, [applyScale, notifyInteraction]);
 
   // 放大后没有抓手只能拖滚动条：中键（滚轮键）按住拖动即可平移页面。
   // 为什么不用左键拖动：会抢走文本选择；为什么不用空格+左键：空格已经承担翻页。
@@ -639,7 +650,7 @@ function OpenReader({ documentId, initialPage, onExit, onOpenBook, readProgress,
             重试
           </button>
           <button type="button" className="lg-btn" onClick={onExit}>
-            返回主页
+            {exitLabel ?? "返回主页"}
           </button>
         </div>
       ) : null}
@@ -662,16 +673,16 @@ function OpenReader({ documentId, initialPage, onExit, onOpenBook, readProgress,
         ))}
       </div>
 
-      <ReaderBack onExit={onExit} />
+      <ReaderBack onExit={onExit} exitLabel={exitLabel} />
       <ReadingHistory currentId={documentId} onOpen={id => {
         saveCurrentProgress();
         onOpenBook(id);
       }} />
-      <ReaderDock page={currentPage} pageCount={doc?.pageCount ?? 0} menuOpen={menuOpen}
+      <ReaderDock page={currentPage} pageCount={doc?.pageCount ?? 0} menuId={menu.menuId} menuOpen={menuOpen}
         onPage={goToPage} onOpenJump={menu.openJump} onToggleMenu={menu.toggle} />
 
       {menuOpen ? (
-        <ReaderMenu panelRef={menu.panelRef} atPointer={menu.atPointer}>
+        <ReaderMenu menuId={menu.menuId} panelRef={menu.panelRef} atPointer={menu.atPointer}>
           <ReaderZoom scale={scale} onStep={direction => applyScale(scaleStep(scaleRef.current, direction))}
             onReset={() => applyScale(1)} />
           <div className="lg-reader-menu-pair">
@@ -730,6 +741,8 @@ function OpenReader({ documentId, initialPage, onExit, onOpenBook, readProgress,
             {fullscreen ? "退出全屏" : "全屏阅读"}
             <kbd>F11</kbd>
           </button>
+          <ReaderLibraryActions onOpenLibrary={onOpenLibrary} onPickComparison={onPickComparison}
+            hasComparison={hasComparison} onClose={closeMenu} />
           <details className="lg-reader-performance">
             <summary>性能选项</summary>
             <button

@@ -11,7 +11,7 @@ import { ProgressWriter, type ReadingPosition } from "./progress";
 import type { ReaderViewProps } from "./ReaderView";
 import { clampPage, type TextBook } from "./session";
 import { searchTextPages, textHighlights } from "./plain-text-search";
-import { ReaderBack, ReaderDock, ReaderJump, ReaderMenu, ReaderProgress, ReaderZoom, useReaderMenu } from "./ReaderControls";
+import { ReaderBack, ReaderDock, ReaderJump, ReaderLibraryActions, ReaderMenu, ReaderProgress, ReaderZoom, useReaderMenu } from "./ReaderControls";
 import { useReaderFeedback } from "./reader-feedback";
 import { SearchPanel } from "./search/SearchPanel";
 import { stepOccurrence, type SearchCursor } from "./search/doc-search";
@@ -26,7 +26,8 @@ export function PlainTextReader({ book, ...props }: ReaderViewProps & { book: Te
     onRetry={() => setAttempt(n => n + 1)} />;
 }
 
-function TextSession({ source, documentId, initialPage, initialProgress, readProgress, onProgress, onExit, onOpenBook, onRetry }:
+function TextSession({ source, documentId, initialPage, initialProgress, readProgress, onProgress, onExit, exitLabel,
+  onOpenBook, onOpenLibrary, onPickComparison, hasComparison, shortcutsActive = true, onInteraction, windowFullscreen, onRetry }:
   ReaderViewProps & { source: DocumentSourceDto; initialProgress?: TextBook["progressRequest"]; onRetry: () => void }): ReactElement {
   const [pages, setPages] = useState<string[] | null>(null);
   const [error, setError] = useState("");
@@ -51,7 +52,7 @@ function TextSession({ source, documentId, initialPage, initialProgress, readPro
   const host = useRef<HTMLDivElement>(null);
   const menu = useReaderMenu(host);
   const { open: menuOpen, close: closeMenu, dismiss: dismissMenu } = menu;
-  const { notice, showNotice, fullscreen, toggleFullscreen } = useReaderFeedback();
+  const { notice, showNotice, fullscreen, toggleFullscreen } = useReaderFeedback(host, windowFullscreen);
   const restoreRatio = useRef(0);
   const position = useRef<ReadingPosition | null>(null);
   const protect = useRef(false);
@@ -116,12 +117,13 @@ function TextSession({ source, documentId, initialPage, initialProgress, readPro
     if (!pages) return;
     target = clampPage(target, pages.length);
     if (target === page) return;
+    onInteraction?.();
     protect.current = false;
     setProgressError("");
     restoreRatio.current = 0;
     position.current = { pageNo: target, scrollRatio: 0, zoom: scale, mode: "single" };
     setPage(target);
-  }, [pages, page, scale]);
+  }, [pages, page, scale, onInteraction]);
 
   const resetSearch = useCallback(() => {
     setHits([]);
@@ -178,6 +180,7 @@ function TextSession({ source, documentId, initialPage, initialProgress, readPro
     const reader = host.current;
     if (!reader) return;
     const wheel = (event: WheelEvent) => {
+      onInteraction?.();
       if (!event.ctrlKey && !event.metaKey) return;
       event.preventDefault();
       if (pages && !(event.target instanceof Element && event.target.closest(".lg-docsearch"))) {
@@ -186,11 +189,13 @@ function TextSession({ source, documentId, initialPage, initialProgress, readPro
     };
     reader.addEventListener("wheel", wheel, { passive: false });
     return () => reader.removeEventListener("wheel", wheel);
-  }, [applyScale, pages, scale]);
+  }, [applyScale, pages, scale, onInteraction]);
 
   useEffect(() => {
+    if (!shortcutsActive) return;
     const key = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
+      onInteraction?.();
       const target = e.target;
       const typing = target instanceof HTMLElement && (target.matches("input, textarea, select") || target.isContentEditable);
       if (e.ctrlKey || e.metaKey) {
@@ -232,7 +237,7 @@ function TextSession({ source, documentId, initialPage, initialProgress, readPro
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   }, [applyScale, bookmarks, closeMenu, closeSearch, go, menuOpen, onExit, openSearch, page, pages,
-    save, scale, searchOpen, toggleBookmarks, toggleFullscreen]);
+    save, scale, searchOpen, toggleBookmarks, toggleFullscreen, onInteraction, shortcutsActive]);
 
   const text = pages?.[page - 1] ?? "";
   const { hitCount, ordinal } = useMemo(() => summarizeHits(hits, hit), [hits, hit]);
@@ -253,8 +258,8 @@ function TextSession({ source, documentId, initialPage, initialProgress, readPro
 
   return <div ref={host}
     className={"lg-reader lg-plain-reader" + (searchOpen && !compact ? " has-find-panel " : " ") + readerToneClass(theme, pageTone)}
-    aria-label={displayTitle(source.fileName)}>
-    <ReaderBack onExit={exit} />
+    aria-label={displayTitle(source.fileName)} tabIndex={0}>
+    <ReaderBack onExit={exit} exitLabel={exitLabel} />
     <ReadingHistory currentId={documentId} onOpen={id => { save(); onOpenBook(id); }} />
     {searchOpen && <SearchPanel query={query} submitted={submitted} compact={compact} searching={false} failed={false}
       placeholder={markdown ? "搜索 Markdown 原文" : undefined}
@@ -266,7 +271,7 @@ function TextSession({ source, documentId, initialPage, initialProgress, readPro
     {!pages && !error && <p className="lg-reader-status" role="status">正在读取文本…</p>}
     {error && <div className="lg-reader-status lg-reader-failed" role="alert">
       <p>{error}</p><button type="button" className="lg-btn" onClick={onRetry}>重试</button>
-      <button type="button" className="lg-btn" onClick={exit}>返回主页</button>
+      <button type="button" className="lg-btn" onClick={exit}>{exitLabel ?? "返回主页"}</button>
     </div>}
     {pages && <>
       <div ref={scroll} className="lg-plain-scroll" onScroll={rememberScroll} tabIndex={0}>
@@ -276,10 +281,10 @@ function TextSession({ source, documentId, initialPage, initialProgress, readPro
             : MarkdownPreview && <MarkdownPreview text={text} scale={scale} />}
         </article>
       </div>
-      <ReaderDock page={page} pageCount={pages.length} menuOpen={menuOpen} onPage={go}
+      <ReaderDock page={page} pageCount={pages.length} menuId={menu.menuId} menuOpen={menuOpen} onPage={go}
         onOpenJump={menu.openJump} onToggleMenu={menu.toggle} />
       <ReaderProgress page={page} pageCount={pages.length} />
-      {menuOpen && <ReaderMenu panelRef={menu.panelRef} atPointer={menu.atPointer}>
+      {menuOpen && <ReaderMenu menuId={menu.menuId} panelRef={menu.panelRef} atPointer={menu.atPointer}>
         <ReaderZoom scale={scale} onStep={direction => applyScale(scaleStep(scale, direction))} onReset={() => applyScale(1)} />
         <ReaderJump inputRef={menu.inputRef} draft={menu.draft} pageCount={pages.length} onPage={go} onClose={closeMenu} />
         <button type="button" role="menuitem" className="lg-reader-menu-item" title="在本文中搜索（Ctrl+F）"
@@ -295,6 +300,8 @@ function TextSession({ source, documentId, initialPage, initialProgress, readPro
         <button type="button" role="menuitem" className="lg-reader-menu-item" onClick={() => void toggleFullscreen()}>
           {fullscreen ? "退出全屏" : "全屏阅读"}<kbd>F11</kbd>
         </button>
+        <ReaderLibraryActions onOpenLibrary={onOpenLibrary} onPickComparison={onPickComparison}
+          hasComparison={hasComparison} onClose={closeMenu} />
         <p className="lg-reader-menu-hint">Ctrl+滚轮可缩放</p>
       </ReaderMenu>}
       {notice && <div className="lg-reader-notice">{notice}</div>}
