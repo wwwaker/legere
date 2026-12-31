@@ -384,8 +384,11 @@ fn decode_text(content: &[u8], fonts: &BTreeMap<Vec<u8>, Encoding<'_>>) -> lopdf
     let parsed = lopdf::content::Content::decode_strict(content)?;
     let mut buf = String::new();
     let mut encoding: Option<&Encoding<'_>> = None;
+    let mut font_size = 0.0;
     let mut saved_fonts = Vec::new();
+    let mut glyph_move = None;
     for op in parsed.operations {
+        let start = buf.len();
         let append = |out: &mut String, bytes: &[u8]| {
             if !bytes.starts_with(&[0xfe, 0xff]) {
                 if let Some(Encoding::SimpleEncoding(name)) = encoding {
@@ -413,10 +416,10 @@ fn decode_text(content: &[u8], fonts: &BTreeMap<Vec<u8>, Encoding<'_>>) -> lopdf
         match op.operator.as_str() {
             // The text font belongs to the graphics state. It persists
             // across BT/ET and is restored by Q, including nested states.
-            "q" => saved_fonts.push(encoding),
+            "q" => saved_fonts.push((encoding, font_size)),
             "Q" => {
                 if let Some(saved) = saved_fonts.pop() {
-                    encoding = saved;
+                    (encoding, font_size) = saved;
                 }
             }
             "Tf" => {
@@ -425,6 +428,7 @@ fn decode_text(content: &[u8], fonts: &BTreeMap<Vec<u8>, Encoding<'_>>) -> lopdf
                     .first()
                     .and_then(|o| o.as_name().ok())
                     .and_then(|name| fonts.get(name));
+                font_size = op.operands.get(1).and_then(|o| o.as_float().ok()).unwrap_or(0.0);
             }
             "Tj" | "'" | "\"" => {
                 let Some(Object::String(bytes, _)) = op.operands.last() else {
@@ -448,11 +452,38 @@ fn decode_text(content: &[u8], fonts: &BTreeMap<Vec<u8>, Encoding<'_>>) -> lopdf
                     }
                 }
             }
-            "ET" | "Td" | "TD" | "T*" | "TL" => buf.push('\n'),
+            "Td" | "TD" => {
+                // Some PDF exporters position consecutive Han glyphs with
+                // one em of horizontal movement instead of a single string.
+                let horizontal_glyph_move = matches!(
+                    op.operands.as_slice(),
+                    [x, y] if matches!(x.as_float(), Ok(x) if x > 0.0 && x <= font_size)
+                        && matches!(y.as_float(), Ok(0.0))
+                );
+                glyph_move = (horizontal_glyph_move && buf.ends_with(is_han)).then_some(start);
+                buf.push('\n');
+            }
+            "BT" | "Tm" => glyph_move = None,
+            "ET" | "T*" | "TL" => {
+                glyph_move = None;
+                buf.push('\n');
+            }
             _ => {}
+        }
+        if let Some(separator) = glyph_move {
+            if start == separator + 1 && buf.len() > start {
+                if matches!(op.operator.as_str(), "Tj" | "TJ") && buf[start..].starts_with(is_han) {
+                    buf.remove(separator);
+                }
+                glyph_move = None;
+            }
         }
     }
     Ok(buf)
+}
+
+fn is_han(c: char) -> bool {
+    matches!(c as u32, 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x2FA1F | 0x30000..=0x323AF)
 }
 
 fn push_utf16be(buf: &mut String, bytes: &[u8]) {

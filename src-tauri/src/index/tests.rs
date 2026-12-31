@@ -21,6 +21,19 @@ fn extracts_text_from_tj_array() {
 }
 
 #[test]
+fn extracts_adjacent_han_glyphs_without_merging_lines_or_columns() {
+    let content = b"BT /F1 521 Tf <FEFF6EE4> Tj 520 -0 TD <FEFF6CE2> Tj \
+        -520 620 Td <FEFF4FE1> Tj 520 0 Td [<FEFF53F7>] TJ \
+        1500 0 Td <FEFF5904> Tj ET";
+    let text = extract_from_content(content);
+    assert_eq!(text, "滤波\n信号\n处\n");
+    let indexed = build_seg_text(&text);
+    for query in ["滤波", "信号"] {
+        assert!(indexed.split_whitespace().any(|token| token == query));
+    }
+}
+
+#[test]
 fn garbage_is_not_treated_as_text() {
     assert!(!looks_like_text(""));
     assert!(!looks_like_text("\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}"));
@@ -62,6 +75,12 @@ fn real_pdf_extraction_smoke() {
         panic!("需要设置 LEGERE_REAL_PDF 指向一个真实 PDF");
     };
     use super::extract::{looks_like_text, LopdfExtractor, TextExtractor};
+    let expected = std::env::var("LEGERE_REAL_PDF_TERMS").unwrap_or_default();
+    let mut missing = expected
+        .split_whitespace()
+        .map(segment_query)
+        .filter(|query| !query.is_empty())
+        .collect::<Vec<_>>();
     let extractor = LopdfExtractor;
     let mut file = std::fs::File::open(path).unwrap();
     let (mut with_text, mut total_chars) = (0, 0);
@@ -70,6 +89,13 @@ fn real_pdf_extraction_smoke() {
             if let super::extract::PageEvent::Decoded(p) = event {
                 with_text += usize::from(looks_like_text(&p.text));
                 total_chars += p.text.chars().count();
+                if !missing.is_empty() {
+                    let indexed = build_seg_text(&p.text);
+                    let tokens = indexed.split_whitespace().collect::<Vec<_>>();
+                    missing.retain(|query| {
+                        !tokens.windows(query.len()).any(|window| window == query)
+                    });
+                }
             }
             Ok(())
         })
@@ -79,6 +105,7 @@ fn real_pdf_extraction_smoke() {
         meta.page_count, with_text, total_chars
     );
     assert!(meta.page_count > 0, "页数应大于 0");
+    assert!(missing.is_empty(), "正文未找到: {missing:?}");
 }
 
 #[test]
